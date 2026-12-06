@@ -6,7 +6,7 @@ const http = require('http');
 const axios = require('axios');
 const getArtifactImage = require('./fetch_artifact');
 const getHeroImageUrl = require('./fetch_hero');
-const { findBestCharacterMatch, getCharacterSuggestions } = require('./character_search');
+const { addCharacterNames, findBestCharacterMatch, getCharacterSuggestions } = require('./character_search');
 const CacheManager = require('./cache_manager');
 const RateLimiter = require('./rate_limiter');
 const { initializeGuildWarScheduler, testAnnouncements } = require('./guild_war_scheduler');
@@ -1133,6 +1133,24 @@ const STAT_ICON_DATA_URLS = Object.fromEntries(
 const BROKEN_ICON_DATA_URL = readPngDataUrl(iconAssetPath('setbroken.png'));
 const WATERMARK_DATA_URL = readPngDataUrl(path.join(__dirname, '..', 'assets', 'shared', 'briar-bot.png'));
 
+// Game data is refreshed on demand, when a lookup finds no exact match,
+// so new units appear without a restart or a background poll.
+const GAME_DATA_REFRESH_COOLDOWN_MS = 60 * 60 * 1000;
+let lastGameDataLoad = 0;
+let lastGameDataRefreshAttempt = 0;
+let gameDataRefresh = null;
+
+async function refreshGameDataIfStale() {
+	if (gameDataRefresh) return gameDataRefresh;
+	if (Date.now() - lastGameDataRefreshAttempt < GAME_DATA_REFRESH_COOLDOWN_MS) return false;
+	lastGameDataRefreshAttempt = Date.now();
+	const loadedBefore = lastGameDataLoad;
+	gameDataRefresh = loadGameData()
+		.then(() => lastGameDataLoad !== loadedBefore)
+		.finally(() => { gameDataRefresh = null; });
+	return gameDataRefresh;
+}
+
 // Load game data with retry mechanism
 async function loadGameData(retryCount = 0) {
 	const maxRetries = 3;
@@ -1149,6 +1167,15 @@ async function loadGameData(retryCount = 0) {
 		// Clear existing data and populate with new data
 		Object.keys(heroData).forEach(key => delete heroData[key]);
 		Object.assign(heroData, fetchedHeroData);
+
+		const newNames = addCharacterNames(
+			Object.entries(fetchedHeroData).map(([key, hero]) => hero?.name || key)
+		);
+		if (newNames.length > 0) {
+			console.log(`Learned ${newNames.length} new character(s) from game data: ${newNames.join(', ')}`);
+		}
+		lastGameDataLoad = Date.now();
+		lastGameDataRefreshAttempt = lastGameDataLoad;
 
 		const artifactResponse = await fetch(ARTIFACT_CACHE, {
 			timeout: 10000,
@@ -2136,7 +2163,14 @@ if (require.main === module) {
 			}
 
 			// Use fuzzy search to find the best character match
-			const searchResult = findBestCharacterMatch(userInput);
+			let searchResult = findBestCharacterMatch(userInput);
+
+			// A miss or a loose match may be a unit released since the last load
+			if (!searchResult || !['exact', 'abbreviation'].includes(searchResult.matchType)) {
+				if (await refreshGameDataIfStale()) {
+					searchResult = findBestCharacterMatch(userInput);
+				}
+			}
 
 			if (!searchResult) {
 				const suggestions = getCharacterSuggestions(userInput, 3);

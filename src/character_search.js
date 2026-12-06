@@ -21,6 +21,21 @@ try {
     console.error('Error loading character aliases:', error);
 }
 
+// Add names from game data that the bundled list does not have yet
+function addCharacterNames(names) {
+    const known = new Set(characterNames.map(name => name.toLowerCase()));
+    const added = [];
+    for (const name of names) {
+        if (typeof name !== 'string' || !name.trim()) continue;
+        const key = name.toLowerCase();
+        if (known.has(key)) continue;
+        known.add(key);
+        characterNames.push(name);
+        added.push(name);
+    }
+    return added;
+}
+
 // Calculate Levenshtein distance for fuzzy matching
 function levenshteinDistance(str1, str2) {
     const matrix = [];
@@ -284,6 +299,7 @@ function testSearch() {
 }
 
 module.exports = {
+    addCharacterNames,
     findBestCharacterMatch,
     getCharacterSuggestions,
     formatDiscordInput,
